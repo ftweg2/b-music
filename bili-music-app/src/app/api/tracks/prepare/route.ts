@@ -5,7 +5,7 @@ import { candidateReference, strategyInput } from "@/lib/apiInput";
 import { currentAppOwnerId } from "@/lib/appOwner";
 import { KernelRequestError } from "@/lib/kernelClient";
 import { ensureDefaultKernelProfile } from "@/lib/kernelSession";
-import { getReusablePreparedTrack, prepareTrack } from "@/lib/tracks";
+import { getReusablePreparedTrack, prepareTrack, syncFavoriteCacheForTrack } from "@/lib/tracks";
 import { toTrackApiResource } from "@/lib/trackApi";
 import { sanitizeText } from "@/lib/sanitize";
 
@@ -22,7 +22,7 @@ async function postHandler(request: Request) {
     };
     const reusable = getReusablePreparedTrack(prepareInput);
     if (reusable) {
-      return trackResponse(reusable);
+      return trackResponse(await syncFavoriteCacheForTrack(reusable, appOwnerId));
     }
     const profile = await ensureDefaultKernelProfile();
     const track = await prepareTrack({

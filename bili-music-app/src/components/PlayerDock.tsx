@@ -927,6 +927,9 @@ function messageForTrack(track: TrackApiResource): string {
   if (track.status === "preparing") {
     return track.failureReason || "内核正在下载并合成高音质流，稍候...";
   }
+  if (track.status === "pending") {
+    return track.failureReason || "正在等待内核接收任务...";
+  }
   if (track.status === "expired") {
     return "音频缓存已过期，请重新点击准备";
   }

@@ -41,6 +41,7 @@ class Settings:
     api_dash_download_concurrency: int
     api_dash_parallel_min_bytes: int
     artifact_retention_hours: int
+    favorite_cache_max_bytes: int
     login_session_timeout_seconds: int
     login_poll_interval_seconds: int
     login_qr_refresh_seconds: int
@@ -102,6 +103,9 @@ def get_settings() -> Settings:
             64 * 1024 * 1024,
         ),
         artifact_retention_hours=_bounded_int_from_env("ARTIFACT_RETENTION_HOURS", 168, 1, 24 * 365),
+        favorite_cache_max_bytes=_bounded_int_from_env(
+            "FAVORITE_CACHE_MAX_BYTES", 2 * 1024 * 1024 * 1024, 1024 * 1024, 64 * 1024 * 1024 * 1024
+        ),
         login_session_timeout_seconds=_bounded_int_from_env(
             "LOGIN_SESSION_TIMEOUT_SECONDS", 180, 30, 3600
         ),

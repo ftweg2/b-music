@@ -6,6 +6,11 @@ All notable changes to B-Music are documented here. The project follows [Semanti
 
 ### Added
 
+- Bilibili app share links. Pasting `https://b23.tv/<code>` or `https://bili2233.cn/<code>` (alone or inside the share text) into an online search now opens that video directly. The App follows only the short link's redirect `Location` to a `bilibili.com` video URL; it never reads or stores the page, never follows other hosts, and the lookup is time-bound (6 s) and rate-limited (20/min). Local-only searches stay offline. A short link that does not lead to a video returns an explicit error instead of an unrelated keyword search.
+- The search box keeps only the Bilibili link when a long share text is pasted, so the link is no longer cut off by the 200-character limit.
+- Favorite cache: favoriting a prepared track asks the kernel to keep its artifact past normal expiry (`POST /v1/jobs/{job_id}/favorite-cache`), within `FAVORITE_CACHE_MAX_BYTES` (default 2 GiB across owners). Over-budget or ineligible requests return `FAVORITE_CACHE_LIMIT` / `FAVORITE_CACHE_NOT_ELIGIBLE`; unfavoriting releases the space.
+- Two-host Oracle Cloud deployment (`deploy/oracle-eu/`): App + Caddy on one E2.1.Micro host, kernel on another, connected over the VCN with the kernel port limited to the App host.
+
 - Douyin support for one user-supplied link at a time. Paste a Douyin share text or link into search to get a candidate, then play, download, favorite or add it to playlists like a Bilibili video.
 - Kernel `douyin_music` strategy. It keeps the item's background-music file unchanged, and falls back to copying the audio stream out of the item's video.
 - Kernel `POST /v1/douyin/resolve` for public item metadata, and `source_orders` in `GET /v1/strategies`.
@@ -26,6 +31,7 @@ All notable changes to B-Music are documented here. The project follows [Semanti
 
 ### Security
 
+- Next.js 16.3.6 → 16.4.6 for the unauthenticated remote code execution advisories in Image Optimization (SVG) and in `use cache` functions returning typed arrays, plus the related SSRF, Server Actions denial-of-service, cache-poisoning and cross-client response disclosure advisories fixed through 16.4.5. With it come sharp 0.35.5 (librsvg CVE-2026-96889, GHSA-wq5f-xc86-pv6w) and source-map-js 1.2.4 (GHSA-68fv-2mgg-jv7q). `npm audit --omit=dev` reports no vulnerabilities.
 - Next.js 16.3.0 → 16.3.6 for the Image Optimization AVIF remote code execution advisory (GHSA-2xp9-vwfh-vxw4). The same release also fixes the Windows-hosted server advisory (GHSA-p293-qw3h-jr36). With it come sharp 0.35.4 (libheif, GHSA-rgj7-g3m4-5g8c) and baseline-browser-mapping 2.11.26 (GHSA-w5vr-8v7q-w6rv).
 
 ### Fixed

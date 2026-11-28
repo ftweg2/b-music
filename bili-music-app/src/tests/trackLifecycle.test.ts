@@ -33,14 +33,14 @@ test("simultaneous status reads share a single kernel request", async () => {
   } finally { globalThis.fetch = original; }
 });
 
-test("explicit kernel admission rejection is retryable without creating an imaginary pending job", async () => {
+test("busy kernel admission remains pending for client retry without creating an imaginary job", async () => {
   const candidate = setup();
   const original = globalThis.fetch;
   globalThis.fetch = async () => Response.json({ detail: "kernel is busy; retry later" }, { status: 503, headers: { "x-kernel-job-accepted": "false", "retry-after": "3" } });
   try {
     const track = await prepareTrack({ candidateId: candidate.id, profileId: "test-profile", appOwnerId: "local", externalOwnerId: "kernel-owner" });
-    assert.equal(track.status, "failed");
-    assert.match(track.failureReason!, /busy/);
+    assert.equal(track.status, "pending");
+    assert.match(track.failureReason!, /自动重试/);
     assert.equal(getReusablePreparedTrack({ candidateId: candidate.id, appOwnerId: "local" }), null);
   } finally { globalThis.fetch = original; }
 });

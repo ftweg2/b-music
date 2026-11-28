@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import shutil
+import sqlite3
 import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -59,6 +60,30 @@ class RequestedOutputError(RuntimeError):
     def __init__(self, reason: str, artifacts: list[ArtifactRecord]) -> None:
         super().__init__(reason)
         self.artifacts = artifacts
+
+
+FAVORITE_CACHE_LIMIT = "FAVORITE_CACHE_LIMIT"
+FAVORITE_CACHE_NOT_ELIGIBLE = "FAVORITE_CACHE_NOT_ELIGIBLE"
+
+
+class FavoriteCacheLimitError(RuntimeError):
+    """Pinning this job would push protected artifacts over the configured limit."""
+
+    code = FAVORITE_CACHE_LIMIT
+
+    def __init__(self, used_bytes: int, job_bytes: int, max_bytes: int) -> None:
+        self.used_bytes = used_bytes
+        self.job_bytes = job_bytes
+        self.max_bytes = max_bytes
+        super().__init__(
+            f"favorite cache limit exceeded: {used_bytes + job_bytes} > {max_bytes} bytes"
+        )
+
+
+class FavoriteCacheNotEligibleError(RuntimeError):
+    """The job state or its missing artifacts cannot back a long-lived cache entry."""
+
+    code = FAVORITE_CACHE_NOT_ELIGIBLE
 
 
 def strategy_registry() -> dict[str, ExtractionStrategy]:
@@ -306,6 +331,16 @@ async def run_job(job_id_value: str, settings: Settings | None = None) -> None:
                         return
                     _save_artifacts(job_id_value, context.job_dir, artifacts, settings)
                     _update_job_state(job_id_value, JobState.SUCCEEDED, settings, selected_strategy)
+                    # A user may have requested favorite caching while extraction
+                    # was still running. Pin the saved artifacts now if they fit.
+                    try:
+                        promote_favorite_cache(job_id_value, settings)
+                    except Exception as exc:
+                        logger.warning(
+                            "Could not promote favorite cache for %s: %s",
+                            job_id_value,
+                            sanitize_text(exc),
+                        )
                     return
 
             if _cancel_requested(job_id_value, settings):
@@ -351,6 +386,10 @@ def get_job_status(job_id_value: str, settings: Settings | None = None) -> dict[
         "sanitized_error": job["sanitized_error"],
         "created_at": job["created_at"],
         "updated_at": job["updated_at"],
+        "favorite_cache_requested": bool(job["favorite_cache_requested"]),
+        "favorite_cached": bool(job["favorite_cached"]),
+        "favorite_cache_bytes": favorite_cache_bytes(settings),
+        "favorite_cache_max_bytes": settings.favorite_cache_max_bytes,
     }
 
 
@@ -365,6 +404,182 @@ def verify_job_owner(
     if job["external_owner_id"] != external_owner_id:
         raise ProfileOwnershipError("job does not belong to external_owner_id")
     return job
+
+
+def favorite_cache_bytes(settings: Settings | None = None) -> int:
+    settings = settings or get_settings()
+    with get_connection(settings) as conn:
+        return _cached_artifact_bytes(conn)
+
+
+def set_favorite_cache(
+    job_id_value: str,
+    external_owner_id: str,
+    enabled: bool,
+    settings: Settings | None = None,
+) -> dict[str, object]:
+    """Persist the owner's favorite-cache intent and protect artifacts when possible.
+
+    ``favorite_cache_requested`` records intent even while a job is still
+    extracting; ``favorite_cached`` is only set once artifacts are on disk and
+    fit under the global byte limit. Both flags are owner-scoped.
+    """
+    settings = settings or get_settings()
+    validate_job_id(job_id_value)
+    validate_external_owner_id(external_owner_id)
+    now = utc_now_iso()
+    with get_connection(settings) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        job = conn.execute("SELECT * FROM jobs WHERE job_id=?", (job_id_value,)).fetchone()
+        if not job:
+            raise JobNotFoundError(job_id_value)
+        if job["external_owner_id"] != external_owner_id:
+            raise ProfileOwnershipError("job does not belong to external_owner_id")
+
+        if not enabled:
+            conn.execute(
+                "UPDATE jobs SET favorite_cache_requested=0, favorite_cached=0, updated_at=? WHERE job_id=?",
+                (now, job_id_value),
+            )
+        elif str(job["status"]) == JobState.SUCCEEDED:
+            job_bytes, ready = _job_artifact_bytes(conn, job_id_value, settings)
+            if not ready or job_bytes <= 0:
+                raise FavoriteCacheNotEligibleError(
+                    "job artifacts are not available for favorite caching"
+                )
+            used_bytes = _cached_artifact_bytes(conn, exclude_job_id=job_id_value)
+            if used_bytes + job_bytes > settings.favorite_cache_max_bytes:
+                # Leave the requested/cached metadata untouched on rejection.
+                raise FavoriteCacheLimitError(
+                    used_bytes, job_bytes, settings.favorite_cache_max_bytes
+                )
+            conn.execute(
+                "UPDATE jobs SET favorite_cache_requested=1, favorite_cached=1, updated_at=? WHERE job_id=?",
+                (now, job_id_value),
+            )
+        elif str(job["status"]) in (JobState.FAILED, JobState.CANCELLED):
+            raise FavoriteCacheNotEligibleError(
+                "only succeeded or in-progress jobs can be favorite-cached"
+            )
+        else:
+            # Extraction is still running: remember the intent and pin after
+            # artifacts have been saved successfully.
+            conn.execute(
+                "UPDATE jobs SET favorite_cache_requested=1, favorite_cached=0, updated_at=? WHERE job_id=?",
+                (now, job_id_value),
+            )
+        return _favorite_cache_state(conn, job_id_value, settings)
+
+
+def promote_favorite_cache(job_id_value: str, settings: Settings | None = None) -> bool:
+    """Pin a previously requested job after its artifacts reached the disk.
+
+    This is best-effort by design: an over-limit promotion leaves the job
+    succeeded but normally retention-cleaned.
+    """
+    settings = settings or get_settings()
+    now = utc_now_iso()
+    with get_connection(settings) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        job = conn.execute(
+            "SELECT favorite_cache_requested, favorite_cached FROM jobs WHERE job_id=?",
+            (job_id_value,),
+        ).fetchone()
+        if not job or not job["favorite_cache_requested"] or job["favorite_cached"]:
+            return False
+        job_bytes, ready = _job_artifact_bytes(conn, job_id_value, settings)
+        if not ready or job_bytes <= 0:
+            return False
+        used_bytes = _cached_artifact_bytes(conn, exclude_job_id=job_id_value)
+        if used_bytes + job_bytes > settings.favorite_cache_max_bytes:
+            logger.info(
+                "Favorite cache limit prevents pinning %s: %d + %d > %d bytes",
+                job_id_value,
+                used_bytes,
+                job_bytes,
+                settings.favorite_cache_max_bytes,
+            )
+            return False
+        updated = conn.execute(
+            """
+            UPDATE jobs SET favorite_cached=1, updated_at=?
+            WHERE job_id=? AND favorite_cache_requested=1 AND favorite_cached=0
+            """,
+            (now, job_id_value),
+        )
+        return updated.rowcount == 1
+
+
+def _favorite_cache_state(
+    conn: sqlite3.Connection,
+    job_id_value: str,
+    settings: Settings,
+) -> dict[str, object]:
+    row = conn.execute(
+        "SELECT status, favorite_cache_requested, favorite_cached FROM jobs WHERE job_id=?",
+        (job_id_value,),
+    ).fetchone()
+    if not row:
+        raise JobNotFoundError(job_id_value)
+    return {
+        "job_id": job_id_value,
+        "status": row["status"],
+        "favorite_cache_requested": bool(row["favorite_cache_requested"]),
+        "favorite_cached": bool(row["favorite_cached"]),
+        "favorite_cache_bytes": _cached_artifact_bytes(conn),
+        "favorite_cache_max_bytes": settings.favorite_cache_max_bytes,
+    }
+
+
+def _cached_artifact_bytes(
+    conn: sqlite3.Connection,
+    exclude_job_id: str | None = None,
+) -> int:
+    if exclude_job_id is None:
+        row = conn.execute(
+            """
+            SELECT COALESCE(SUM(a.size_bytes), 0) AS total
+            FROM artifacts a
+            JOIN jobs j ON j.job_id = a.job_id
+            WHERE j.favorite_cached=1
+            """
+        ).fetchone()
+    else:
+        row = conn.execute(
+            """
+            SELECT COALESCE(SUM(a.size_bytes), 0) AS total
+            FROM artifacts a
+            JOIN jobs j ON j.job_id = a.job_id
+            WHERE j.favorite_cached=1 AND j.job_id<>?
+            """,
+            (exclude_job_id,),
+        ).fetchone()
+    return int(row["total"] if row else 0)
+
+
+def _job_artifact_bytes(
+    conn: sqlite3.Connection,
+    job_id_value: str,
+    settings: Settings,
+) -> tuple[int, bool]:
+    rows = conn.execute(
+        "SELECT path, size_bytes FROM artifacts WHERE job_id=?",
+        (job_id_value,),
+    ).fetchall()
+    if not rows:
+        return 0, False
+    root = settings.artifacts_dir.resolve()
+    total = 0
+    for row in rows:
+        recorded_path = Path(str(row["path"])).resolve()
+        canonical_path = (root / job_id_value / recorded_path.name).resolve()
+        if root in recorded_path.parents and recorded_path.is_file():
+            total += int(row["size_bytes"])
+        elif root in canonical_path.parents and canonical_path.is_file():
+            total += int(row["size_bytes"])
+        else:
+            return 0, False
+    return total, True
 
 
 def request_cancel(job_id_value: str, settings: Settings | None = None) -> dict[str, str]:
@@ -445,7 +660,7 @@ def cleanup_old_artifacts(settings: Settings | None = None, retention_hours: int
             """
             SELECT job_id, COALESCE(finished_at, updated_at, created_at) AS terminal_at
             FROM jobs
-            WHERE status IN (?, ?, ?)
+            WHERE status IN (?, ?, ?) AND favorite_cached=0
             """,
             (JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELLED),
         ).fetchall()
@@ -523,6 +738,13 @@ def diagnostics(settings: Settings | None = None) -> dict[str, object]:
             WHERE j.job_id IS NULL
             """
         ).fetchone()
+        favorite_cached_jobs = conn.execute(
+            "SELECT COUNT(*) AS count FROM jobs WHERE favorite_cached=1"
+        ).fetchone()
+        favorite_requested_jobs = conn.execute(
+            "SELECT COUNT(*) AS count FROM jobs WHERE favorite_cache_requested=1 AND favorite_cached=0"
+        ).fetchone()
+        favorite_bytes = _cached_artifact_bytes(conn)
     return {
         "status": "ok",
         "job_states": [dict(row) for row in job_states],
@@ -532,6 +754,12 @@ def diagnostics(settings: Settings | None = None) -> dict[str, object]:
         "artifact_files": artifact_file_count,
         "artifact_bytes": artifact_bytes,
         "artifact_retention_hours": settings.artifact_retention_hours,
+        "favorite_cache_bytes": favorite_bytes,
+        "favorite_cache_max_bytes": settings.favorite_cache_max_bytes,
+        "favorite_cache_jobs": int(favorite_cached_jobs["count"] if favorite_cached_jobs else 0),
+        "favorite_cache_requested_jobs": int(
+            favorite_requested_jobs["count"] if favorite_requested_jobs else 0
+        ),
     }
 
 

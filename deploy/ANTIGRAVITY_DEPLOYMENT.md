@@ -1,5 +1,9 @@
 # Antigravity-priority deployment — 2026-09-06, updated 2026-09-27
 
+> **Superseded on 2026-11-28** by the two-host Oracle deployment in
+> [`oracle-eu/README.md`](oracle-eu/README.md). This host's B-Music containers are
+> stopped and kept only for rollback.
+
 The live site is https://bmusic.ftwegc.com on `47.254.129.176`, with App
 `20260927-douyin-r8` and kernel `20260927-douyin-r7`. The App and kernel were built on the local Windows Docker
 Linux engine. The VPS only received and loaded prebuilt images; it performed no

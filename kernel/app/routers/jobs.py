@@ -10,17 +10,24 @@ from app.config import get_settings
 from fastapi import APIRouter, HTTPException, Query
 
 from app.job_manager import (
+    FAVORITE_CACHE_LIMIT,
+    FAVORITE_CACHE_NOT_ELIGIBLE,
+    FavoriteCacheLimitError,
+    FavoriteCacheNotEligibleError,
     JobConflictError,
     JobNotFoundError,
     create_job,
     get_job_status,
     request_cancel,
     run_job,
+    set_favorite_cache,
     verify_job_owner,
 )
 from app.profile_manager import ProfileLockedError, ProfileNotFoundError, ProfileOwnershipError
 from app.schemas import (
     CancelResponse,
+    FavoriteCacheRequest,
+    FavoriteCacheResponse,
     JobAccessRequest,
     JobCreateRequest,
     JobCreateResponse,
@@ -106,6 +113,36 @@ def get_job(
     try:
         verify_job_owner(job_id, external_owner_id)
         return get_job_status(job_id)
+    except ProfileOwnershipError as exc:
+        raise HTTPException(status_code=403, detail=sanitize_text(exc)) from exc
+    except JobNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="job not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=sanitize_text(exc)) from exc
+
+
+@router.post("/{job_id}/favorite-cache", response_model=FavoriteCacheResponse)
+def update_favorite_cache(job_id: str, request: FavoriteCacheRequest) -> dict[str, object]:
+    try:
+        return set_favorite_cache(job_id, request.external_owner_id, request.enabled)
+    except FavoriteCacheLimitError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": FAVORITE_CACHE_LIMIT,
+                "message": sanitize_text(exc),
+                "used_bytes": exc.used_bytes,
+                "job_bytes": exc.job_bytes,
+                "max_bytes": exc.max_bytes,
+            },
+            headers={"X-Kernel-Error-Code": FAVORITE_CACHE_LIMIT},
+        ) from exc
+    except FavoriteCacheNotEligibleError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": FAVORITE_CACHE_NOT_ELIGIBLE, "message": sanitize_text(exc)},
+            headers={"X-Kernel-Error-Code": FAVORITE_CACHE_NOT_ELIGIBLE},
+        ) from exc
     except ProfileOwnershipError as exc:
         raise HTTPException(status_code=403, detail=sanitize_text(exc)) from exc
     except JobNotFoundError as exc:

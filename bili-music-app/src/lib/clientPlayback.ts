@@ -89,7 +89,9 @@ export async function waitForPreparedTrack(options: {
     }
     await (options.delay ?? delayWithSignal)(interval, signal);
     signal.throwIfAborted();
-    track = await options.read(track.id, signal);
+    track = track.status === "pending"
+      ? await options.prepare(signal)
+      : await options.read(track.id, signal);
     interval = Math.min(4000, interval + 400);
   }
 }
