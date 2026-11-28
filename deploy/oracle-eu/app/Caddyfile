@@ -1,0 +1,7 @@
+bmusic.ftwegc.com {
+	encode zstd gzip
+	reverse_proxy app:3000
+	handle_errors {
+		respond "B-Music is temporarily unavailable." 503
+	}
+}

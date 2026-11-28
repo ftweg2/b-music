@@ -1,0 +1,18 @@
+[Unit]
+Description=Allow B-Music kernel port only from eu2 (10.0.0.124)
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Published container port is DNATed to 8000 before DOCKER-USER sees it.
+ExecStart=/bin/sh -c 'iptables -N BMUSIC_KERNEL 2>/dev/null || iptables -F BMUSIC_KERNEL; \
+  iptables -A BMUSIC_KERNEL -s 10.0.0.124/32 -j RETURN; \
+  iptables -A BMUSIC_KERNEL -j DROP; \
+  iptables -C DOCKER-USER -p tcp --dport 8000 -m conntrack --ctorigdstport 18100 -j BMUSIC_KERNEL 2>/dev/null || \
+  iptables -I DOCKER-USER -p tcp --dport 8000 -m conntrack --ctorigdstport 18100 -j BMUSIC_KERNEL'
+ExecStop=/bin/sh -c 'iptables -D DOCKER-USER -p tcp --dport 8000 -m conntrack --ctorigdstport 18100 -j BMUSIC_KERNEL 2>/dev/null; iptables -F BMUSIC_KERNEL 2>/dev/null; iptables -X BMUSIC_KERNEL 2>/dev/null; true'
+
+[Install]
+WantedBy=multi-user.target

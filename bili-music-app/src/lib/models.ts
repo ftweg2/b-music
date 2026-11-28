@@ -80,6 +80,10 @@ export type Track = {
   status: TrackStatus;
   failureReason: string | null;
   expiresAt: string | null;
+  /** The kernel was asked to pin this job's artifacts for the owner's favorite. */
+  favoriteCacheRequested: boolean;
+  /** The kernel currently protects this job's artifacts from normal retention. */
+  favoriteCached: boolean;
   createdAt: string;
   updatedAt: string;
 };

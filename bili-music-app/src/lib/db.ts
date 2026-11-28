@@ -177,6 +177,8 @@ function migrate(db: DatabaseSync): void {
       status TEXT NOT NULL DEFAULT 'pending',
       failure_reason TEXT,
       expires_at TEXT,
+      favorite_cache_requested INTEGER NOT NULL DEFAULT 0,
+      favorite_cached INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
       UNIQUE(external_owner_id, candidate_id),
@@ -222,6 +224,8 @@ function migrate(db: DatabaseSync): void {
   migrateFavoriteVideosToStableBvid(db);
   migrateTracksToOwners(db);
   ensureColumn(db, "tracks", "kernel_owner_id", "TEXT");
+  ensureColumn(db, "tracks", "favorite_cache_requested", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "tracks", "favorite_cached", "INTEGER NOT NULL DEFAULT 0");
   db.exec(`UPDATE tracks
            SET kernel_owner_id=external_owner_id
            WHERE kernel_owner_id IS NULL OR kernel_owner_id=''`);
@@ -575,6 +579,17 @@ export function favoriteBvids(bvids: string[], externalOwnerId = "local"): Set<s
   return new Set(rows.map((row) => String(read(row, "bvid"))));
 }
 
+/** Server-side favorite membership; never trust a client-supplied favorite flag. */
+export function isFavoriteBvid(bvid: string, externalOwnerId = "local"): boolean {
+  if (!bvid) {
+    return false;
+  }
+  const row = getDatabase()
+    .prepare("SELECT 1 AS found FROM favorite_videos WHERE external_owner_id=? AND bvid=?")
+    .get(externalOwnerId, bvid);
+  return Boolean(row);
+}
+
 export function logSearchQuery(keyword: string, resultCount: number, remoteUsed: boolean, detail: { provider?: string; page?: number; error?: string } = {}): SearchQueryLog {
   const now = nowIso();
   const result = getDatabase()
@@ -695,7 +710,8 @@ export function claimTrackPreparation(
       `UPDATE tracks
        SET kernel_job_id=?, kernel_owner_id=?, artifact_name=NULL, artifact_sha256=NULL,
            artifact_size_bytes=NULL, artifact_mime_type=NULL, status='preparing',
-           failure_reason=NULL, expires_at=NULL, updated_at=?
+           failure_reason=NULL, expires_at=NULL, favorite_cache_requested=0, favorite_cached=0,
+           updated_at=?
        WHERE id=? AND external_owner_id=?
          AND NOT (status='preparing' AND kernel_job_id IS NOT NULL)`
     )
@@ -718,6 +734,8 @@ export function updateTrack(
       | "status"
       | "failureReason"
       | "expiresAt"
+      | "favoriteCacheRequested"
+      | "favoriteCached"
     >
   >,
   externalOwnerId = "local"
@@ -736,7 +754,7 @@ export function updateTrack(
       `UPDATE tracks
        SET kernel_job_id=?, kernel_owner_id=?, artifact_name=?, artifact_sha256=?, artifact_size_bytes=?,
            artifact_mime_type=?, duration_seconds=?, status=?, failure_reason=?,
-           expires_at=?, updated_at=?
+           expires_at=?, favorite_cache_requested=?, favorite_cached=?, updated_at=?
         WHERE id=? AND external_owner_id=?`
     )
     .run(
@@ -750,6 +768,8 @@ export function updateTrack(
       next.status,
       next.failureReason,
       next.expiresAt,
+      next.favoriteCacheRequested ? 1 : 0,
+      next.favoriteCached ? 1 : 0,
       next.updatedAt,
       id,
       externalOwnerId
@@ -766,7 +786,8 @@ export function markExpiredReadyTracks(): number {
     .prepare(
       `UPDATE tracks
        SET status='expired', failure_reason='音频缓存已过期', updated_at=?
-       WHERE status='ready' AND expires_at IS NOT NULL AND datetime(expires_at) <= datetime('now')`
+       WHERE status='ready' AND favorite_cached=0
+         AND expires_at IS NOT NULL AND datetime(expires_at) <= datetime('now')`
     )
     .run(nowIso());
   return Number(result.changes);
@@ -1080,17 +1101,21 @@ function migrateTracksToOwners(db: DatabaseSync): void {
   `);
   createTracksTable(db);
   const ownerExpr = names.has("external_owner_id") ? "COALESCE(old.external_owner_id, 'local')" : "'local'";
+  const favoriteRequestedExpr = names.has("favorite_cache_requested") ? "COALESCE(old.favorite_cache_requested, 0)" : "0";
+  const favoriteCachedExpr = names.has("favorite_cached") ? "COALESCE(old.favorite_cached, 0)" : "0";
   db.exec(`
     INSERT INTO tracks (
       id, external_owner_id, candidate_id, bvid, title, source_url, kernel_job_id,
       artifact_name, artifact_sha256, artifact_size_bytes, artifact_mime_type,
-      duration_seconds, status, failure_reason, expires_at, created_at, updated_at
+      duration_seconds, status, failure_reason, expires_at,
+      favorite_cache_requested, favorite_cached, created_at, updated_at
     )
     SELECT
       old.id, ${ownerExpr}, old.candidate_id, old.bvid, old.title, old.source_url,
       old.kernel_job_id, old.artifact_name, old.artifact_sha256, old.artifact_size_bytes,
       old.artifact_mime_type, old.duration_seconds, old.status, old.failure_reason,
-      old.expires_at, old.created_at, old.updated_at
+      old.expires_at, ${favoriteRequestedExpr}, ${favoriteCachedExpr},
+      old.created_at, old.updated_at
     FROM ${legacyTable} old;
 
     DROP TABLE ${legacyTable};
@@ -1116,6 +1141,8 @@ function createTracksTable(db: DatabaseSync): void {
       status TEXT NOT NULL DEFAULT 'pending',
       failure_reason TEXT,
       expires_at TEXT,
+      favorite_cache_requested INTEGER NOT NULL DEFAULT 0,
+      favorite_cached INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
       UNIQUE(external_owner_id, candidate_id),
@@ -1190,6 +1217,8 @@ function mapTrack(row: unknown): Track {
     status: String(read(row, "status")) as TrackStatus,
     failureReason: nullableString(read(row, "failure_reason")),
     expiresAt: nullableString(read(row, "expires_at")),
+    favoriteCacheRequested: Number(read(row, "favorite_cache_requested")) === 1,
+    favoriteCached: Number(read(row, "favorite_cached")) === 1,
     createdAt: String(read(row, "created_at")),
     updatedAt: String(read(row, "updated_at"))
   };

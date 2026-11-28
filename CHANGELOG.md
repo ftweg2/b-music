@@ -6,6 +6,11 @@ All notable changes to B-Music are documented here. The project follows [Semanti
 
 ### Added
 
+- Bilibili app share links. Pasting `https://b23.tv/<code>` or `https://bili2233.cn/<code>` (alone or inside the share text) into an online search now opens that video directly. The App follows only the short link's redirect `Location` to a `bilibili.com` video URL; it never reads or stores the page, never follows other hosts, and the lookup is time-bound (6 s) and rate-limited (20/min). Local-only searches stay offline. A short link that does not lead to a video returns an explicit error instead of an unrelated keyword search.
+- The search box keeps only the Bilibili link when a long share text is pasted, so the link is no longer cut off by the 200-character limit.
+- Favorite cache: favoriting a prepared track asks the kernel to keep its artifact past normal expiry (`POST /v1/jobs/{job_id}/favorite-cache`), within `FAVORITE_CACHE_MAX_BYTES` (default 2 GiB across owners). Over-budget or ineligible requests return `FAVORITE_CACHE_LIMIT` / `FAVORITE_CACHE_NOT_ELIGIBLE`; unfavoriting releases the space.
+- Two-host Oracle Cloud deployment (`deploy/oracle-eu/`): App + Caddy on one E2.1.Micro host, kernel on another, connected over the VCN with the kernel port limited to the App host.
+
 - Douyin support for one user-supplied link at a time. Paste a Douyin share text or link into search to get a candidate, then play, download, favorite or add it to playlists like a Bilibili video.
 - Kernel `douyin_music` strategy. It keeps the item's background-music file unchanged, and falls back to copying the audio stream out of the item's video.
 - Kernel `POST /v1/douyin/resolve` for public item metadata, and `source_orders` in `GET /v1/strategies`.

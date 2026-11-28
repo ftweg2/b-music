@@ -11,8 +11,17 @@ import {
   listFavoriteVideos
 } from "@/lib/db";
 import { currentAppOwnerId } from "@/lib/appOwner";
+import { KernelRequestError } from "@/lib/kernelClient";
+import { ensureDefaultKernelProfile } from "@/lib/kernelSession";
 import { clampNumber, sanitizeNullableText, sanitizeText } from "@/lib/sanitize";
 import { toCandidateItems } from "@/lib/search/cache";
+import {
+  favoriteCacheReportFromTrack,
+  getReusablePreparedTrack,
+  prepareTrack,
+  syncFavoriteCacheForTrack,
+  type FavoriteCacheReport
+} from "@/lib/tracks";
 
 export const runtime = "nodejs";
 
@@ -62,6 +71,7 @@ async function postHandler(request: Request) {
       ...(Object.hasOwn(body, "mood") ? { mood: sanitizeNullableText(body.mood, 80) } : {})
     });
     const itemCandidate = toCandidateItems([candidate], ownerId)[0];
+    const favoriteCache = await startFavoriteCache(candidate.id, ownerId);
     return NextResponse.json(
       {
         favorite,
@@ -69,13 +79,56 @@ async function postHandler(request: Request) {
         item: {
           favorite,
           candidate: itemCandidate
-        }
+        },
+        favoriteCache
       },
       { status: 201 }
     );
   } catch (error) {
     if (error instanceof ApiError) throw error;
     return NextResponse.json({ error: sanitizeText(error) }, { status: 400 });
+  }
+}
+
+/**
+ * Start one background extraction/cache request for a newly saved favorite.
+ *
+ * Failure to reach the kernel never rolls back the favorite: the track stays
+ * pending and the next play retries from prepareTrack.
+ */
+async function startFavoriteCache(candidateId: number, ownerId: string): Promise<FavoriteCacheReport> {
+  let report: FavoriteCacheReport | null = null;
+  const onFavoriteCache = (next: FavoriteCacheReport) => {
+    report = next;
+  };
+  try {
+    const reusable = getReusablePreparedTrack({ candidateId, appOwnerId: ownerId });
+    let track;
+    if (reusable) {
+      track = await syncFavoriteCacheForTrack(reusable, ownerId, onFavoriteCache);
+    } else {
+      const profile = await ensureDefaultKernelProfile();
+      track = await prepareTrack({
+        candidateId,
+        appOwnerId: ownerId,
+        profileId: profile.profile_id,
+        externalOwnerId: profile.external_owner_id,
+        onFavoriteCache
+      });
+    }
+    return report ?? favoriteCacheReportFromTrack(track);
+  } catch (error) {
+    const unavailable = error instanceof KernelRequestError && error.retryable;
+    return {
+      status: unavailable ? "unavailable" : "error",
+      requested: false,
+      cached: false,
+      message: unavailable
+        ? "内核暂时不可用，收藏已保存；稍后播放时会重试长期缓存"
+        : "后台提取暂时无法开始，收藏已保存；稍后播放时会重试",
+      bytes: null,
+      limitBytes: null
+    };
   }
 }
 

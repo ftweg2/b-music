@@ -1,0 +1,39 @@
+# B-Music kernel on eu130 (Oracle E2.1.Micro, 1 GiB RAM, private IP 10.0.0.66).
+# Only the App on eu2 (10.0.0.124) may reach it: the port is published on the
+# private address, and bmusic-kernel-firewall.service filters DOCKER-USER so the
+# public IP (1:1 NAT to 10.0.0.66) cannot reach it either.
+name: bmusic-kernel
+services:
+  kernel:
+    image: bmusic-kernel:${BMUSIC_KERNEL_RELEASE:?set BMUSIC_KERNEL_RELEASE}
+    restart: unless-stopped
+    init: true
+    ports:
+      - "${KERNEL_BIND:-10.0.0.66}:18100:8000"
+    environment:
+      KERNEL_DATA_DIR: /data
+      MAX_ACTIVE_JOBS: "1"
+      PLAYWRIGHT_EXECUTABLE_PATH: /opt/chrome-headless-shell-linux64/chrome-headless-shell
+      LOGIN_PREPARATION_TIMEOUT_SECONDS: "90"
+    volumes:
+      - ./data/kernel:/data
+    shm_size: 128m
+    # Peak measured on ali: 576 MiB (Chrome). This box has ~535 MiB free, so
+    # allow RAM up to 640 MiB plus swap (host has 2.5 GiB swap) instead of OOM.
+    mem_limit: 640m
+    memswap_limit: 1536m
+    cpus: 2.0
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    stop_grace_period: 30s
+    healthcheck:
+      test: [CMD, curl, -fsS, http://localhost:8000/health]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}

@@ -249,7 +249,7 @@ try {
   await check("new search pages while real audio capture and ffmpeg are still active",async () => {
     await fixture("control",{hold_browser:true,hold_media:true});
     signedSearch=await post("/api/search",{keyword:"Fixture Parallel",useRemote:true,provider:"kernel"});
-    const payload={candidateId:first.candidates[0].id,strategyMode:"force",strategy:"browser_network"};
+    const payload={candidateId:first.candidates[2].id,strategyMode:"force",strategy:"browser_network"};
     const prepared=await Promise.all(Array.from({length:8},()=>post("/api/tracks/prepare",payload)));
     assert.equal(new Set(prepared.map((item)=>item.track.kernelJobId)).size,1);
     const track=prepared[0].track;

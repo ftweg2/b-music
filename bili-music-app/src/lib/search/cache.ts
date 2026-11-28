@@ -11,6 +11,7 @@ import { MAX_SEARCH_PAGES, pageLimit } from "./pagination";
 import { douyinIdFromLink, findDouyinLink } from "../douyinLink";
 import { douyinRef, sourceUrlForVideoRef } from "../videoRef";
 import { resolveDouyinCandidate } from "./douyin";
+import { BiliShortLinkError, findBiliShortLink, resolveBiliShortLink, type RedirectFetcher } from "../biliShortLink";
 
 export class SearchProviderError extends Error {
   constructor(message: string, public provider: string, public page: number, public retryAfterSeconds?: number, public searchId?: string) {
@@ -21,6 +22,7 @@ export class SearchProviderError extends Error {
 export type SearchRequest = {
   keyword: string; useRemote: boolean; limit: number; page?: number; appOwnerId?: string;
   provider?: string; externalOwnerId?: string; profileId?: string; searchProvider?: SearchProvider; searchId?: string; sessionKey?: string;
+  shortLinkFetcher?: RedirectFetcher;
 };
 export type SearchResponsePayload = {
   provider: string; remoteUsed: boolean; source: "remote" | "local" | "direct";
@@ -34,7 +36,11 @@ export async function runSearch(request: SearchRequest): Promise<SearchResponseP
   // Find a Douyin link before sanitizing: sanitizing redacts query strings such as ?modal_id=<id>.
   const douyinLink = findDouyinLink(request.keyword);
   const douyinId = douyinLink ? douyinIdFromLink(douyinLink) : null;
-  const keyword = sanitizeText(douyinId ? sourceUrlForVideoRef(douyinRef(douyinId)) : douyinLink ?? request.keyword, 200).trim();
+  const shortLinkBvid = douyinLink ? "" : await biliShortLinkBvid(request);
+  const keyword = sanitizeText(
+    douyinId ? sourceUrlForVideoRef(douyinRef(douyinId)) : douyinLink ?? (shortLinkBvid ? sourceUrlForVideoRef(shortLinkBvid) : request.keyword),
+    200,
+  ).trim();
   if (!keyword) throw new Error("请先输入关键词");
   const provider = request.searchProvider ?? getSearchProvider(request.provider);
   const maximum = request.useRemote ? Math.min(provider.maxPageSize ?? 20, boundedInteger(Number(process.env.BILIBILI_SEARCH_LIMIT), 20, 1, 50)) : 50;
@@ -178,6 +184,24 @@ export function toCandidateItems(candidates: CandidateVideo[], ownerId: string):
   const followed = new Set(listPreferredCreators(ownerId).map((creator) => creator.biliMid));
   const favorites = favoriteBvids(candidates.map((candidate) => candidate.bvid), ownerId);
   return candidates.map((candidate) => toCandidateItem(candidate, followed.has(candidate.creatorMid || ""), favorites.has(candidate.bvid)));
+}
+
+/**
+ * A pasted b23.tv share link has no BV id, so online searches resolve its redirect first;
+ * otherwise the link text would be searched as a keyword. Local searches stay offline.
+ */
+async function biliShortLinkBvid(request: SearchRequest): Promise<string> {
+  if (!request.useRemote || sanitizeBvid(request.keyword)) return "";
+  const shortLink = findBiliShortLink(request.keyword);
+  if (!shortLink) return "";
+  try {
+    return await resolveBiliShortLink(shortLink, { fetcher: request.shortLinkFetcher });
+  } catch (error) {
+    const page = boundedInteger(request.page, 1, 1, MAX_SEARCH_PAGES);
+    if (error instanceof RateLimitError) throw new SearchProviderError(error.message, "bilibili", page, error.retryAfterSeconds);
+    if (error instanceof BiliShortLinkError) throw new SearchProviderError(error.message, "bilibili", page);
+    throw error;
+  }
 }
 
 function boundedInteger(value: unknown, fallback: number, min: number, max: number): number {

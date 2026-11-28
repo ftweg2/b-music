@@ -99,6 +99,24 @@ class JobStatusResponse(BaseModel):
     sanitized_error: str | None = None
     created_at: str
     updated_at: str
+    favorite_cache_requested: bool = False
+    favorite_cached: bool = False
+    favorite_cache_bytes: int = 0
+    favorite_cache_max_bytes: int = 0
+
+
+class FavoriteCacheRequest(BaseModel):
+    external_owner_id: str = Field(min_length=1, max_length=128)
+    enabled: bool
+
+
+class FavoriteCacheResponse(BaseModel):
+    job_id: str
+    status: str
+    favorite_cache_requested: bool
+    favorite_cached: bool
+    favorite_cache_bytes: int
+    favorite_cache_max_bytes: int
 
 
 class JobAccessRequest(BaseModel):

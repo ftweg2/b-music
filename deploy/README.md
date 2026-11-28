@@ -1,5 +1,11 @@
 # Isolated B-Music deployment
 
+> **Superseded on 2026-11-28.** Production now runs on two Oracle Cloud hosts
+> (App + Caddy on one, kernel on the other); see
+> [`oracle-eu/README.md`](oracle-eu/README.md). The shared-host notes below are
+> kept for the previous Antigravity-host deployment, which is stopped but kept as
+> a rollback.
+
 Production uses prebuilt Linux images, an isolated Compose project named `bmusic`, `/opt/bmusic` data/configuration, loopback ports 13100 (App) and 18100 (kernel), and its own `bmusic.ftwegc.com` Nginx virtual host. No existing site's files are replaced. The VPS does not run a Next development server or build the application.
 
 The current deployment uses App `20260927-douyin-r8` and kernel `20260927-douyin-r7` on the shared Antigravity host

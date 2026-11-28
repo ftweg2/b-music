@@ -59,6 +59,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     started_at TEXT,
     finished_at TEXT,
     cancel_requested INTEGER NOT NULL DEFAULT 0,
+    favorite_cache_requested INTEGER NOT NULL DEFAULT 0,
+    favorite_cached INTEGER NOT NULL DEFAULT 0,
     FOREIGN KEY(profile_id) REFERENCES profiles(profile_id)
 );
 
@@ -122,11 +124,27 @@ def get_connection(settings: Settings | None = None) -> Iterator[sqlite3.Connect
         conn.close()
 
 
+# Columns introduced after the first deployed schema. SQLite has no
+# "ADD COLUMN IF NOT EXISTS", so existing databases are upgraded in place.
+JOB_COLUMN_MIGRATIONS: dict[str, str] = {
+    "favorite_cache_requested": "INTEGER NOT NULL DEFAULT 0",
+    "favorite_cached": "INTEGER NOT NULL DEFAULT 0",
+}
+
+
 def init_db(settings: Settings | None = None) -> None:
     settings = settings or get_settings()
     settings.ensure_dirs()
     with get_connection(settings) as conn:
         conn.executescript(SCHEMA_SQL)
+        _migrate_jobs_columns(conn)
+
+
+def _migrate_jobs_columns(conn: sqlite3.Connection) -> None:
+    existing = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)")}
+    for name, definition in JOB_COLUMN_MIGRATIONS.items():
+        if name not in existing:
+            conn.execute(f"ALTER TABLE jobs ADD COLUMN {name} {definition}")
 
 
 def ensure_parent(path: Path) -> None:

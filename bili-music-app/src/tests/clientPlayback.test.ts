@@ -30,6 +30,18 @@ test("polling is sequential and stops as soon as audio is ready", async () => {
   assert.equal(result.status, "ready"); assert.equal(calls, 1);
   assert.deepEqual(updates, ["preparing", "ready"]);
 });
+test("pending admission retries preparation before polling the accepted job", async () => {
+  let prepares = 0; let reads = 0;
+  const result = await waitForPreparedTrack({
+    signal: new AbortController().signal,
+    prepare: async () => { prepares++; return track(prepares === 1 ? "pending" : "preparing"); },
+    read: async () => { reads++; return track("ready"); },
+    delay: async () => {}, onUpdate: () => {},
+  });
+  assert.equal(result.status, "ready");
+  assert.equal(prepares, 2);
+  assert.equal(reads, 1);
+});
 test("terminal failure never schedules another poll", async () => {
   let reads = 0;
   await assert.rejects(waitForPreparedTrack({

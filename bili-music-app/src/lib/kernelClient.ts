@@ -8,6 +8,12 @@ export type KernelJobStatus = {
   stage: string;
   selected_strategy: string | null;
   sanitized_error: string | null;
+  /** Optional so a pre-favorite-cache kernel remains usable. */
+  favorite_cache_requested?: boolean;
+  favorite_cached?: boolean;
+  favorite_cache_bytes?: number;
+  favorite_cache_limit_bytes?: number;
+  favorite_cache_max_bytes?: number;
 };
 
 export type KernelArtifact = {
@@ -29,7 +35,15 @@ export class KernelRequestError extends Error {
   readonly status: number | null;
   readonly retryable: boolean;
 
-  constructor(message: string, status: number | null, retryable: boolean, public readonly submissionRejected = false, public readonly retryAfterSeconds?: number, public readonly code?: string) {
+  constructor(
+    message: string,
+    status: number | null,
+    retryable: boolean,
+    public readonly submissionRejected = false,
+    public readonly retryAfterSeconds?: number,
+    public readonly code?: string,
+    public readonly details?: Record<string, unknown>
+  ) {
     super(message);
     this.name = "KernelRequestError";
     this.status = status;
@@ -134,6 +148,104 @@ export async function listKernelArtifacts(jobId: string, externalOwnerId: string
   );
 }
 
+export type KernelFavoriteCacheResponse = {
+  job_id?: string;
+  status?: string;
+  favorite_cache_requested?: boolean;
+  favorite_cached?: boolean;
+  favorite_cache_bytes?: number;
+  /** Contract name used by newer kernels. */
+  favorite_cache_limit_bytes?: number;
+  /** Current kernel field name; accepted for compatibility. */
+  favorite_cache_max_bytes?: number;
+};
+
+export type KernelFavoriteCacheAttempt =
+  | { supported: false; enabled: boolean }
+  | {
+      supported: true;
+      ok: true;
+      enabled: boolean;
+      requested: boolean;
+      cached: boolean;
+      bytes: number | null;
+      limitBytes: number | null;
+    }
+  | {
+      supported: true;
+      ok: false;
+      enabled: boolean;
+      reason: "limit" | "not_eligible" | "error";
+      retryable: boolean;
+      message: string;
+      bytes: number | null;
+      limitBytes: number | null;
+    };
+
+/**
+ * Ask the kernel to protect (or release) a job's artifacts for a favorite.
+ *
+ * A kernel without this endpoint answers 404/405; that is reported as
+ * `supported: false` so favorites and normal playback keep working.
+ */
+export async function requestKernelFavoriteCache(
+  jobId: string,
+  externalOwnerId: string,
+  enabled: boolean
+): Promise<KernelFavoriteCacheAttempt> {
+  try {
+    const payload = await readKernelJson<KernelFavoriteCacheResponse>(
+      `/v1/jobs/${encodeURIComponent(jobId)}/favorite-cache`,
+      {
+        method: "POST",
+        body: JSON.stringify({ external_owner_id: externalOwnerId, enabled })
+      }
+    );
+    return {
+      supported: true,
+      ok: true,
+      enabled,
+      requested: payload.favorite_cache_requested === true,
+      cached: payload.favorite_cached === true,
+      bytes: numericOrNull(payload.favorite_cache_bytes),
+      limitBytes: numericOrNull(payload.favorite_cache_limit_bytes ?? payload.favorite_cache_max_bytes)
+    };
+  } catch (error) {
+    if (!(error instanceof KernelRequestError)) {
+      return {
+        supported: true,
+        ok: false,
+        enabled,
+        reason: "error",
+        retryable: true,
+        message: error instanceof Error ? error.message : "内核请求失败",
+        bytes: null,
+        limitBytes: null
+      };
+    }
+    if (error.status === 404 || error.status === 405) {
+      return { supported: false, enabled };
+    }
+    const code =
+      error.code ||
+      (typeof error.details?.code === "string" ? error.details.code : undefined);
+    return {
+      supported: true,
+      ok: false,
+      enabled,
+      reason: code === "FAVORITE_CACHE_LIMIT" ? "limit" : code === "FAVORITE_CACHE_NOT_ELIGIBLE" ? "not_eligible" : "error",
+      retryable: error.retryable,
+      message: error.message,
+      bytes: numericOrNull(error.details?.used_bytes),
+      limitBytes: numericOrNull(error.details?.max_bytes)
+    };
+  }
+}
+
+function numericOrNull(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
 export function kernelArtifactUrl(jobId: string, artifactName: string, externalOwnerId: string): string {
   return `${kernelBaseUrl()}/v1/jobs/${encodeURIComponent(jobId)}/artifacts/${encodeURIComponent(artifactName)}?external_owner_id=${encodeURIComponent(externalOwnerId)}`;
 }
@@ -160,15 +272,34 @@ export async function readKernelJson<T>(path: string, init?: RequestInit): Promi
       error instanceof Error && error.name === "TimeoutError" ? "KERNEL_REQUEST_TIMEOUT" : undefined
     );
   }
-  const payload = (await response.json().catch(() => ({}))) as { detail?: string; error?: string };
+  const payload = (await response.json().catch(() => ({}))) as {
+    detail?: unknown;
+    error?: string;
+    code?: string;
+  };
   if (!response.ok) {
+    const detailObject =
+      payload.detail && typeof payload.detail === "object" && !Array.isArray(payload.detail)
+        ? (payload.detail as Record<string, unknown>)
+        : null;
+    const message =
+      (typeof payload.detail === "string" ? payload.detail : undefined) ||
+      (detailObject && typeof detailObject.message === "string" ? detailObject.message : undefined) ||
+      (typeof payload.error === "string" ? payload.error : undefined) ||
+      `内核请求失败：HTTP ${response.status}`;
+    const headerCode = response.headers.get("x-error-code") || response.headers.get("x-kernel-error-code") || "";
+    const bodyCode =
+      (detailObject && typeof detailObject.code === "string" ? detailObject.code : undefined) ||
+      (typeof payload.code === "string" ? payload.code : undefined) ||
+      headerCode;
     throw new KernelRequestError(
-      payload.detail || payload.error || `内核请求失败：HTTP ${response.status}`,
+      message,
       response.status,
       response.headers.get("x-error-retryable") === "false" ? false : response.status === 408 || response.status === 429 || response.status >= 500 || Number(response.headers.get("retry-after")) > 0,
       response.headers.get("x-kernel-job-accepted") === "false",
       Number(response.headers.get("retry-after")) > 0 ? Number(response.headers.get("retry-after")) : undefined,
-      /^[A-Z][A-Z0-9_]{0,63}$/.test(response.headers.get("x-error-code") || "") ? response.headers.get("x-error-code")! : undefined
+      /^[A-Z][A-Z0-9_]{0,63}$/.test(bodyCode) ? bodyCode : undefined,
+      detailObject ?? undefined
     );
   }
   return payload as T;
