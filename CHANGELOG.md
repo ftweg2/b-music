@@ -31,6 +31,7 @@ All notable changes to B-Music are documented here. The project follows [Semanti
 
 ### Security
 
+- Next.js 16.3.6 → 16.4.6 for the unauthenticated remote code execution advisories in Image Optimization (SVG) and in `use cache` functions returning typed arrays, plus the related SSRF, Server Actions denial-of-service, cache-poisoning and cross-client response disclosure advisories fixed through 16.4.5. With it come sharp 0.35.5 (librsvg CVE-2026-96889, GHSA-wq5f-xc86-pv6w) and source-map-js 1.2.4 (GHSA-68fv-2mgg-jv7q). `npm audit --omit=dev` reports no vulnerabilities.
 - Next.js 16.3.0 → 16.3.6 for the Image Optimization AVIF remote code execution advisory (GHSA-2xp9-vwfh-vxw4). The same release also fixes the Windows-hosted server advisory (GHSA-p293-qw3h-jr36). With it come sharp 0.35.4 (libheif, GHSA-rgj7-g3m4-5g8c) and baseline-browser-mapping 2.11.26 (GHSA-w5vr-8v7q-w6rv).
 
 ### Fixed
